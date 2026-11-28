@@ -1,5 +1,11 @@
 Pint's Postal - Changelog
 
+v1.1.13
+- Sending: predictive names. As you type in To:, the matching names drop down under the box - your alts first, then
+  friends, then guild, then recent players - and the first one fills in as before. Click a name to use it.
+- Recent players now covers people you've grouped with, whispered (either way) or traded with, as well as the ones
+  you've mailed.
+
 v1.1.12
 - Sending: a blank subject fills itself in from what you attach ("Runecloth x80", "Runecloth x80, Linen Cloth x20",
   "... + 3 more"), with the gold after it when you send money too (or "C.O.D." and the amount). Type your own subject and

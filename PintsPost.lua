@@ -270,9 +270,25 @@ local function Alts()
 	table.sort(out, function(a, b) return a[1] < b[1] end)
 	return out
 end
+-- people you've crossed paths with lately: grouped with, whispered (either way), traded with - newest first
+local function Secret(v) return type(issecretvalue) == "function" and issecretvalue(v) end
+local function Met(name)
+	if not db or type(name) ~= "string" or Secret(name) or name == "" then return end
+	name = (Ambiguate and Ambiguate(name, "none")) or name:gsub("%-.*", "")
+	if name == ME or name == UNKNOWNOBJECT then return end
+	db.met = db.met or {}
+	local list = db.met[Key()] or {}
+	db.met[Key()] = list
+	for i = #list, 1, -1 do if list[i]:lower() == name:lower() then table.remove(list, i) end end
+	table.insert(list, 1, name)
+	while #list > 40 do table.remove(list) end
+end
+PM.Met = Met
+-- recent players: the people you've mailed, then the ones you've grouped with, whispered or traded with
 local function Recent()
-	local out = {}
-	for _, r in ipairs(db.recent[Key()] or {}) do out[#out + 1] = { r } end
+	local out, seen = {}, {}
+	for _, r in ipairs(db.recent[Key()] or {}) do if not seen[r:lower()] then seen[r:lower()] = true; out[#out + 1] = { r } end end
+	for _, r in ipairs((db.met or {})[Key()] or {}) do if not seen[r:lower()] then seen[r:lower()] = true; out[#out + 1] = { r } end end
 	return out
 end
 local function Friends()
@@ -313,13 +329,19 @@ local function AddRecent(name)
 	db.last[Key()] = name
 end
 
--- names to autocomplete from, best first
+-- names to suggest, best first: your alts, then friends, then guild, then recent players - each name once
 local function Candidates()
-	local out = {}
-	if db.useAlts then for _, e in ipairs(Alts()) do out[#out + 1] = e[1] end end
-	if db.useRecent then for _, e in ipairs(Recent()) do out[#out + 1] = e[1] end end
-	if db.useFriends then for _, e in ipairs(Friends()) do out[#out + 1] = e[1] end end
-	if db.useGuild then for _, e in ipairs(Guild()) do out[#out + 1] = e[1] end end
+	local out, seen = {}, {}
+	local function add(list, tag)
+		for _, e in ipairs(list) do
+			local k = e[1] and e[1]:lower()
+			if k and not seen[k] then seen[k] = true; out[#out + 1] = { e[1], e[2], e[3], tag } end
+		end
+	end
+	if db.useAlts then add(Alts(), "alt") end
+	if db.useFriends then add(Friends(), "friend") end
+	if db.useGuild then add(Guild(), "guild") end
+	if db.useRecent then add(Recent(), "recent") end
 	return out
 end
 
@@ -418,7 +440,8 @@ local function Autocomplete(box, user)
 	if shorter then return end
 	if #text < 1 or box:GetCursorPosition() ~= #text then return end
 	local low = text:lower()
-	for _, name in ipairs(Candidates()) do
+	for _, e in ipairs(Candidates()) do
+		local name = e[1]
 		if name:lower():sub(1, #low) == low and #name > #text then
 			completing = true
 			box:SetText(name)
@@ -428,6 +451,58 @@ local function Autocomplete(box, user)
 			return
 		end
 	end
+end
+
+-- predictive list: as you type in To:, the matching names drop down under the box (alts, friends, guild, recent
+-- players, in that order); click one to use it
+local suggest
+local SUGGEST_MAX = 8
+local TAGS = { alt = "|cff66ccffalt|r", friend = "|cff40ff40friend|r", guild = "|cff40c0ffguild|r", recent = "|cffa0a0a0recent|r" }
+local function HideSuggest() if suggest then suggest:Hide() end end
+local function Suggest(box)
+	if not db.autocomplete then HideSuggest(); return end
+	local typed = box:GetText() or ""
+	-- (the part you typed: autocomplete fills the rest in highlighted, after the cursor)
+	typed = typed:sub(1, box:GetCursorPosition())
+	if #typed < 1 then HideSuggest(); return end
+	local low, hits = typed:lower(), {}
+	for _, e in ipairs(Candidates()) do
+		if e[1]:lower():sub(1, #low) == low then hits[#hits + 1] = e; if #hits >= SUGGEST_MAX then break end end
+	end
+	if #hits == 0 or (#hits == 1 and hits[1][1]:lower() == (box:GetText() or ""):lower() and #typed == #hits[1][1]) then HideSuggest(); return end
+	if not suggest then
+		suggest = CreateFrame("Frame", "PintsPostSuggest", SendMailFrame, "BackdropTemplate")
+		suggest:SetFrameStrata("DIALOG")
+		suggest:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 })
+		suggest:SetBackdropColor(0.05, 0.05, 0.05, 0.95); suggest:SetBackdropBorderColor(0.83, 0.63, 0.09, 1)
+		suggest.rows = {}
+		for i = 1, SUGGEST_MAX do
+			local r = CreateFrame("Button", nil, suggest)
+			r:SetHeight(16); r:SetPoint("TOPLEFT", 3, -3 - (i - 1) * 16); r:SetPoint("RIGHT", -3, 0)
+			r:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
+			r.name = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall"); r.name:SetPoint("LEFT", 2, 0); r.name:SetJustifyH("LEFT")
+			r.tag = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall"); r.tag:SetPoint("RIGHT", -2, 0)
+			r:SetScript("OnClick", function(self)
+				if not self.pick then return end
+				completing = true
+				SendMailNameEditBox:SetText(self.pick); SendMailNameEditBox:SetCursorPosition(#self.pick)
+				completing = false
+				typedLen = #self.pick
+				HideSuggest()
+				SendMailSubjectEditBox:SetFocus()
+			end)
+			suggest.rows[i] = r
+		end
+	end
+	suggest:ClearAllPoints()
+	suggest:SetPoint("TOPLEFT", box, "BOTTOMLEFT", -6, -2)
+	suggest:SetWidth(math.max(190, box:GetWidth() + 12))
+	for i, r in ipairs(suggest.rows) do
+		local e = hits[i]
+		if e then r.pick = e[1]; r.name:SetText(ClassName(e)); r.tag:SetText(TAGS[e[4]] or ""); r:Show() else r.pick = nil; r:Hide() end
+	end
+	suggest:SetHeight(#hits * 16 + 6)
+	suggest:Show()
 end
 
 ---------------------------------------------------------------- quick attach
@@ -752,7 +827,14 @@ local function BuildSend()
 	local function CloseMenu() if menu then menu:Hide() end end
 	SendMailFrame:HookScript("OnHide", CloseMenu)
 	MailFrame:HookScript("OnHide", CloseMenu)
-	SendMailNameEditBox:HookScript("OnTextChanged", function(self, user) Autocomplete(self, user) end)
+	SendMailNameEditBox:HookScript("OnTextChanged", function(self, user)
+		Autocomplete(self, user)
+		if user and self:HasFocus() then Suggest(self) elseif not user then HideSuggest() end
+	end)
+	-- (a moment's grace on losing focus, so a click on the list still lands)
+	SendMailNameEditBox:HookScript("OnEditFocusLost", function() C_Timer.After(0.2, HideSuggest) end)
+	SendMailNameEditBox:HookScript("OnEscapePressed", HideSuggest)
+	SendMailFrame:HookScript("OnHide", HideSuggest)
 	-- quick attach column, outside the right edge of the mailbox
 	PM.quick = {}
 	for k, q in ipairs(QUICK) do
@@ -971,8 +1053,8 @@ function PM.ToggleOptions()
 		local L, R = 18, 280
 		head(L, -32, "Contacts")
 		Check(opt, L, -50, "Contacts book by the To: box", "contacts")
-		Check(opt, L, -72, "Autocomplete names", "autocomplete", "As you type a name, it finishes it from the lists ticked below.")
-		Check(opt, L + 12, -94, "from alts", "useAlts"); Check(opt, L + 120, -94, "recently mailed", "useRecent")
+		Check(opt, L, -72, "Autocomplete names", "autocomplete", "As you type a name, it finishes it and lists the other matches under the box - your alts first, then friends, guild, and recent players (people you've mailed, grouped with, whispered or traded with) - from the lists ticked below.")
+		Check(opt, L + 12, -94, "from alts", "useAlts"); Check(opt, L + 120, -94, "recent players", "useRecent")
 		Check(opt, L + 12, -116, "from friends", "useFriends"); Check(opt, L + 120, -116, "guild", "useGuild")
 		Check(opt, L, -138, "Fill in the last person you mailed", "autofill")
 		head(L, -172, "Inbox")
@@ -1078,3 +1160,20 @@ ev:SetScript("OnEvent", function(_, e, a1)
 		if mailOpen and db.tradeBlock and ClosePetition then ClosePetition(); Print("turned away a charter request - you're at the mailbox.") end
 	end
 end)
+
+---------------------------------------------------------------- recent players: grouped with, whispered, traded with
+do
+	local f = CreateFrame("Frame")
+	for _, e in ipairs({ "GROUP_ROSTER_UPDATE", "CHAT_MSG_WHISPER", "CHAT_MSG_WHISPER_INFORM", "TRADE_SHOW" }) do pcall(f.RegisterEvent, f, e) end
+	f:SetScript("OnEvent", function(_, e, msg, who)
+		if e == "CHAT_MSG_WHISPER" or e == "CHAT_MSG_WHISPER_INFORM" then Met(who)
+		elseif e == "TRADE_SHOW" then Met(UnitName("NPC"))
+		else
+			local raid = IsInRaid and IsInRaid()
+			for i = 1, (GetNumGroupMembers and GetNumGroupMembers() or 0) do
+				local u = raid and ("raid" .. i) or ("party" .. i)
+				if UnitExists(u) and UnitIsPlayer(u) then local n = UnitName(u); Met(n) end
+			end
+		end
+	end)
+end
