@@ -1,5 +1,9 @@
 Pint's Postal - Changelog
 
+v1.1.14
+- Reading a mail: the Forward and Copy buttons sit just outside the mail's right edge, one above the other - they
+  were bunched on top of the game's Report Player button.
+
 v1.1.13
 - Sending: predictive names. As you type in To:, the matching names drop down under the box - your alts first, then
   friends, then guild, then recent players - and the first one fills in as before. Click a name to use it.
