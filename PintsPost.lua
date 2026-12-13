@@ -534,6 +534,9 @@ local function Matches(q, id, link)
 	if quickSet[q[1]][id] then return true end
 	local name = link and link:match("%[(.-)%]")
 	if not name then return false end
+	-- (by name only for materials: never gear - a Patched Leather Belt isn't leather to send)
+	local equipLoc = select(9, GII(link or id))
+	if equipLoc and equipLoc ~= "" and equipLoc ~= "INVTYPE_NON_EQUIP" and equipLoc ~= "INVTYPE_NON_EQUIP_IGNORE" then return false end
 	for _, w in ipairs(q[5]) do if name:find(w, 1, true) then return true end end
 	return false
 end
