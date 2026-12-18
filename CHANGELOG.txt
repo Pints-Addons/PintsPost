@@ -1,5 +1,15 @@
 Pint's Postal - Changelog
 
+v1.1.16
+- To: name list: each name says who it is after it - Bank Pint (Alt), (Friend), (Guild) or (Recent) - with the level
+  on the right. The game's own list (no tags) no longer covers it.
+- Open All (and the Take all buttons) waits for the game to confirm each take - the gold gone, an item out, the mail gone -
+  before the next, instead of a fixed pause. With lag, the next take used to go out before the last had landed and the
+  opener stalled or stopped. A take with no answer in 8 seconds is tried again (up to 3 times, then that mail is skipped),
+  and "mail is busy" - clicking a letter while it works - just waits a moment and carries on.
+  (A take counts as done as soon as the gold is in your money or the item is in your bags - WoW Forever can be slow to
+  update the inbox itself.)
+
 v1.1.15
 - Attach all: gear is never picked by its name - "Leather & hides" took a Patched Leather Belt.
 

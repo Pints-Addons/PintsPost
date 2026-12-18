@@ -164,9 +164,11 @@ local function SameMail(i, want)
 end
 local skippedFull = 0
 local startMoney
+local waiting, waitTok, tries = nil, 0, 0     -- (the take we're waiting on - see Act below)
 local function Pop() ids[#queue] = nil; table.remove(queue) end
 local function Stop(msg)
 	running = false
+	waiting = nil
 	PM.filter = nil
 	wipe(queue)
 	if PM.openBtn then PM.openBtn:SetText("Open All") end
@@ -175,7 +177,63 @@ local function Stop(msg)
 end
 local Step
 local function Next() C_Timer.After(db.speed or 0.4, Step) end
+-- Each take waits for the game to say it happened - the mail's money gone, one fewer item, or the mail gone - before the
+-- next one, instead of a fixed pause: with lag (a busy server, a long world ping) the next take used to go out before the
+-- last had landed, the server turned it away, and the opener stalled or stopped. A take nobody answers in 8 seconds is
+-- tried again, up to 3 times; "mail is busy" (you clicking a letter while it works) just waits and tries again.
+local function State(i)
+	if i > NumItems() then return nil end
+	local _, _, _, _, money, _, _, itemCount = Header(i)
+	return (money or 0), (itemCount or 0), MailID(i)
+end
+local function Act(i, fn, kind)
+	local m, n, k = State(i)
+	waiting = { i = i, money = m, items = n, key = k, at = GetTime(), kind = kind, gold = GetMoney() }
+	waitTok = waitTok + 1
+	local tok = waitTok
+	fn()
+	C_Timer.After(8, function()
+		if not running or waitTok ~= tok or not waiting then return end
+		waiting = nil
+		tries = tries + 1
+		if tries > 3 then tries = 0; Pop(); Print("a mail didn't answer - skipped it."); return Step() end
+		Step()
+	end)
+end
+local function Landed(ev)
+	if not (running and waiting) then return end
+	local w = waiting
+	local m, n, k = State(w.i)
+	-- landed: the mail changed or went (the inbox can be slow to say so on WoW Forever), the gold arrived, or the bags
+	-- took the item
+	if m == nil or k ~= w.key or m < w.money or n < w.items
+		or (w.kind == "money" and GetMoney() > w.gold)
+		or (w.kind == "item" and ev == "BAG_UPDATE_DELAYED" and GetTime() - w.at > 0.05) then
+		-- (its gold is in: don't ask for it again while the inbox still shows it)
+		if w.kind == "money" and GetMoney() > w.gold and w.key then PM.goldTaken = PM.goldTaken or {}; PM.goldTaken[w.key] = true end
+		waiting, tries = nil, 0
+		waitTok = waitTok + 1
+		C_Timer.After(math.min(db.speed or 0.4, 0.25), Step)
+	end
+end
+do
+	local f = CreateFrame("Frame")
+	for _, e in ipairs({ "MAIL_INBOX_UPDATE", "PLAYER_MONEY", "BAG_UPDATE_DELAYED", "UI_ERROR_MESSAGE" }) do pcall(f.RegisterEvent, f, e) end
+	f:SetScript("OnEvent", function(_, e, _, msg)
+		if e == "UI_ERROR_MESSAGE" then
+			if running and waiting and type(msg) == "string" and (msg:find("[Bb]usy") or msg:find("database") or msg:find("too fast") or msg == ERR_MAIL_DATABASE_ERROR) then
+				waiting = nil; waitTok = waitTok + 1
+				C_Timer.After(1, Step)
+			end
+			return
+		end
+		C_Timer.After(0, function() Landed(e) end)
+	end)
+	-- (and a look every half second, in case the game doesn't send any of those)
+	C_Timer.NewTicker(0.5, function() if running and waiting then Landed("poll") end end)
+end
 function Step()
+	if waiting then return end
 	if not running then return end
 	if not (MailFrame and MailFrame:IsShown()) then Stop(); return end
 	local i = queue[#queue]
@@ -192,10 +250,11 @@ function Step()
 	end
 	if i > NumItems() or not SameMail(i, ids[#queue]) then Pop(); return Step() end
 	local _, _, _, _, money, cod, _, itemCount = Header(i)
+	if PM.goldTaken and PM.goldTaken[(MailID(i))] then money = 0 end
 	if (cod or 0) > 0 then Pop(); return Step() end
 	-- just the gold (Take all: gold): the money out of every mail, the items left where they are
 	if PM.filter and PM.filter.money then
-		if (money or 0) > 0 then TakeInboxMoney(i); return Next() end
+		if (money or 0) > 0 then return Act(i, function() TakeInboxMoney(i) end, "money") end
 		Pop()
 		return Step()
 	end
@@ -207,18 +266,18 @@ function Step()
 				local link = GetInboxItemLink and GetInboxItemLink(i, a)
 				if (id or link) and PM.Matches(PM.filter, id or (link and tonumber(link:match("item:(%d+)"))), link) then
 					if FreeSlots() <= (db.keepFree or 0) then skippedFull = skippedFull + 1; Pop(); return Step() end
-					TakeInboxItem(i, a); return Next()
+					return Act(i, function() TakeInboxItem(i, a) end, "item")
 				end
 			end
 		end
 		Pop()
 		return Step()
 	end
-	if (money or 0) > 0 then TakeInboxMoney(i); return Next() end
+	if (money or 0) > 0 then return Act(i, function() TakeInboxMoney(i) end, "money") end
 	if (itemCount or 0) > 0 then
 		if FreeSlots() <= (db.keepFree or 0) then skippedFull = skippedFull + 1; Pop(); return Step() end
 		for a = 1, ATTACHMENTS_MAX_RECEIVE or 16 do
-			if GetInboxItem(i, a) then TakeInboxItem(i, a); return Next() end
+			if GetInboxItem(i, a) then return Act(i, function() TakeInboxItem(i, a) end, "item") end
 		end
 	end
 	Pop()
@@ -233,6 +292,8 @@ function PM.Open(list, done)
 	for _, i in ipairs(list) do queue[#queue + 1] = i; local k, d = MailID(i); ids[#queue] = { k, d } end
 	if #queue == 0 then Print("nothing to open."); if done then done() end; return end
 	running, skippedFull, startMoney, onDone = true, 0, GetMoney(), done
+	waiting, tries = nil, 0
+	PM.goldTaken = {}
 	if PM.openBtn then PM.openBtn:SetText("Stop") end
 	Step()
 end
@@ -457,7 +518,7 @@ end
 -- players, in that order); click one to use it
 local suggest
 local SUGGEST_MAX = 8
-local TAGS = { alt = "|cff66ccffalt|r", friend = "|cff40ff40friend|r", guild = "|cff40c0ffguild|r", recent = "|cffa0a0a0recent|r" }
+local TAGS = { alt = "|cff66ccff(Alt)|r", friend = "|cff40ff40(Friend)|r", guild = "|cff40c0ff(Guild)|r", recent = "|cffa0a0a0(Recent)|r" }
 local function HideSuggest() if suggest then suggest:Hide() end end
 local function Suggest(box)
 	if not db.autocomplete then HideSuggest(); return end
@@ -472,7 +533,8 @@ local function Suggest(box)
 	if #hits == 0 or (#hits == 1 and hits[1][1]:lower() == (box:GetText() or ""):lower() and #typed == #hits[1][1]) then HideSuggest(); return end
 	if not suggest then
 		suggest = CreateFrame("Frame", "PintsPostSuggest", SendMailFrame, "BackdropTemplate")
-		suggest:SetFrameStrata("DIALOG")
+		-- (above the game's own name list, which is hidden for this box below)
+		suggest:SetFrameStrata("TOOLTIP")
 		suggest:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 })
 		suggest:SetBackdropColor(0.05, 0.05, 0.05, 0.95); suggest:SetBackdropBorderColor(0.83, 0.63, 0.09, 1)
 		suggest.rows = {}
@@ -499,7 +561,14 @@ local function Suggest(box)
 	suggest:SetWidth(math.max(190, box:GetWidth() + 12))
 	for i, r in ipairs(suggest.rows) do
 		local e = hits[i]
-		if e then r.pick = e[1]; r.name:SetText(ClassName(e)); r.tag:SetText(TAGS[e[4]] or ""); r:Show() else r.pick = nil; r:Hide() end
+		if e then
+			-- name, then who they are: "Bank Pint (Alt)", with the level on the right
+			r.pick = e[1]
+			local c = e[2] and RAID_CLASS_COLORS[e[2]]
+			r.name:SetText((c and ("|c" .. (c.colorStr or "ffffffff") .. e[1] .. "|r") or e[1]) .. (TAGS[e[4]] and (" " .. TAGS[e[4]]) or ""))
+			r.tag:SetText(e[3] and ("|cff888888" .. e[3] .. "|r") or "")
+			r:Show()
+		else r.pick = nil; r:Hide() end
 	end
 	suggest:SetHeight(#hits * 16 + 6)
 	suggest:Show()
@@ -836,6 +905,13 @@ local function BuildSend()
 	end)
 	-- (a moment's grace on losing focus, so a click on the list still lands)
 	SendMailNameEditBox:HookScript("OnEditFocusLost", function() C_Timer.After(0.2, HideSuggest) end)
+	-- the game's own name list under To: would sit on top of ours (without the Alt / Friend / Guild tags): hidden for this
+	-- box while ours is on
+	if AutoCompleteBox then
+		hooksecurefunc(AutoCompleteBox, "Show", function(self)
+			if db.autocomplete and (self.parent == SendMailNameEditBox or SendMailNameEditBox:HasFocus()) then self:Hide() end
+		end)
+	end
 	SendMailNameEditBox:HookScript("OnEscapePressed", HideSuggest)
 	SendMailFrame:HookScript("OnHide", HideSuggest)
 	-- quick attach column, outside the right edge of the mailbox
